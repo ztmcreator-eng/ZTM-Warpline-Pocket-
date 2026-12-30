@@ -1,0 +1,123 @@
+--- /home/claude/warpline-mpc-main/src/Warpline.cpp	2026-12-09 22:05:15.000000000 +0000
++++ src/Warpline.cpp	2026-12-21 19:11:58.960408222 +0000
+@@ -48,6 +48,7 @@
+ #include "GrainzClouds.h"
+ #include "VitalCore.h"
+ #include "WavTable.h"
++#include "PocketGlue.h"   // 1.6: the MPC Sample / Melodee screen and encoder navigation (Warpline Pocket)
+ #if defined(__linux__)
+ #include "fast_cores.h"   // MPC is Linux; the desktop test build (Windows, macOS) skips thread placement
+ #endif
+@@ -584,12 +585,20 @@
+ 
+ class Warpline : public mpc::Plugin {
+   public:
++    // Warpline Pocket (PocketUI.h): the wavetable of oscillator osc, for the screen's picture. Not while a table or
++    // patch is being loaded (the engine thread is busy).
++    bool pocketWave(int osc, float frame01, int ghosts, int pts, float* out, int* num_frames) {
++      if (!core_ || engine_busy_.load() || engine_queue_read_.load() != engine_queue_write_.load())
++        return false;
++      return core_->waveThumb(osc, frame01, ghosts, pts, out, num_frames);
++    }
++
+     static mpc::PluginInfo makeInfo() {
+       mpc::PluginInfo info;
+       info.name = "Warpline";
+       info.vendor = "CLVRKE";
+       info.uniqueId = MPC_FOURCC('C', 'v', 'V', 'm');
+-      info.version = 1500;
++      info.version = 1700;
+       info.isInstrument = true;
+       info.numInputs = 0;
+       info.numOutputs = 2;
+@@ -3516,4 +3525,17 @@
+     std::thread engine_thread_;
+ };
+ 
+-MPC_PLUGIN_ENTRY(Warpline)
++// Entry point. The same as MPC_PLUGIN_ENTRY(Warpline), plus one call: Warpline Pocket's screen (PocketUI.h) is offered to
++// hosts that take plug-in screens (Melodee on the MPC Sample). In any other host nothing changes.
++extern "C" MPC_EXPORT AEffect* VSTPluginMain(audioMasterCallback host) {
++  if (host != nullptr && host(nullptr, audioMasterVersion, 0, 0, nullptr, 0.0f) == 0)
++    return nullptr;   // host is VST1 only
++  Warpline* w = new Warpline();
++  AEffect* e = mpc::detail::createEffect(w, host);
++  if (e != nullptr)
++    pocket::attach(e, host, [w](int osc, float f, int g, int n, float* out, int* frames) { return w->pocketWave(osc, f, g, n, out, frames); });
++  return e;
++}
++#if defined(__APPLE__)
++extern "C" MPC_EXPORT AEffect* main_macho(audioMasterCallback host) { return VSTPluginMain(host); }
++#endif
+--- /home/claude/warpline-mpc-main/src/VitalCore.cpp	2026-12-09 22:05:15.000000000 +0000
++++ src/VitalCore.cpp	2026-12-21 08:57:42.668244559 +0000
+@@ -742,3 +742,29 @@
+   }
+   return std::min(1.0f, std::max(0.0f, v));
+ }
++
++bool VitalCore::waveThumb(int osc, float frame01, int ghosts, int pts, float* out, int* num_frames) {
++  if (osc < 0 || osc >= kNumOscillators || !wavetable_creators_[osc] || !out || pts < 2 || ghosts < 0)
++    return false;
++  vital::Wavetable* wt = wavetable_creators_[osc]->getWavetable();
++  if (!wt)
++    return false;
++  const vital::Wavetable::WavetableData* d = wt->getAllActiveData();
++  if (!d || !d->wave_data)
++    d = wt->getAllData();
++  if (!d || !d->wave_data || d->num_frames < 1)
++    return false;
++  const int nf = d->num_frames, size = vital::Wavetable::kWaveformSize;
++  auto row = [&](int frame, float* o) {
++    frame = std::max(0, std::min(nf - 1, frame));
++    const vital::mono_float* w = d->wave_data[frame];
++    for (int i = 0; i < pts; ++i)
++      o[i] = std::max(-1.0f, std::min(1.0f, w[(i * size) / pts]));
++  };
++  for (int g = 0; g < ghosts; ++g)
++    row(ghosts > 1 ? (g * (nf - 1)) / (ghosts - 1) : 0, out + size_t(g) * size_t(pts));
++  row(int(std::lround(std::max(0.0f, std::min(1.0f, frame01)) * float(nf - 1))), out + size_t(ghosts) * size_t(pts));
++  if (num_frames)
++    *num_frames = nf;
++  return true;
++}
+--- /home/claude/warpline-mpc-main/src/VitalCore.h	2026-12-09 22:05:15.000000000 +0000
++++ src/VitalCore.h	2026-12-21 08:57:42.624337372 +0000
+@@ -110,6 +110,12 @@
+     static constexpr int kNumGen = 2;
+     void setGenValue(int index, float value);
+ 
++    // 1.7 (Warpline Pocket screen): a read-only look at oscillator 0..2's wavetable, for drawing it. Fills out with
++    // (ghosts + 1) rows of pts samples (-1..1): `ghosts` frames evenly spread over the table, then the frame at
++    // frame01 (0..1 of the table). Returns false when there is no table to read. Display use only: call it when the
++    // engine is not loading a table.
++    bool waveThumb(int osc, float frame01, int ghosts, int pts, float* out, int* num_frames);
++
+   private:
+     std::unique_ptr<vital::SoundEngine> engine_;
+     std::unique_ptr<Tuning> tuning_;
+--- /home/claude/warpline-mpc-main/plugin.json	2026-12-09 22:05:15.000000000 +0000
++++ plugin.json	2026-12-21 19:11:58.959196594 +0000
+@@ -1,7 +1,7 @@
+ {
+-  "name": "Warpline",
++  "name": "Warpline Pocket by ZTM",
+   "manufacturer": "CLVRKE",
+-  "version": "1.5.0",
++  "version": "1.7.0",
+   "format": "vst2",
+   "kind": "instrument",
+   "uid": "CvVm",
+@@ -10,8 +10,8 @@
+   "category": "Synth",
+   "file32": "VST/warpline-arm32.so",
+   "file64": "VST/warpline-arm64.so",
+-  "description": "Warpline: the Vital spectral-warping wavetable synth engine on MPC standalone. 3 wavetable oscillators with a table picker, 2 filters, envelopes, LFOs, arp, mod matrix with random sources, GRAINZ and FX. Loads .vital patches.",
+-  "author": "CLVRKE",
++  "description": "Warpline Pocket by ZTM: Warpline (the Vital spectral-warping wavetable synth engine) with a graphic interface made for the MPC Sample under Melodee: main page, one picture page per module, encoder navigation, K1-K3 always live. In other hosts it is Warpline unchanged.",
++  "author": "CLVRKE, Pocket interface by ZTM",
+   "url": "https://github.com/mtytel/vital",
+   "license": "GPL-3.0-or-later"
+-}
++}
+\ No newline at end of file

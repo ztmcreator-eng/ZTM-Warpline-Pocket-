@@ -1,0 +1,17 @@
+{
+  "name": "Warpline Pocket by ZTM",
+  "manufacturer": "CLVRKE",
+  "version": "1.8.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "CvVm",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Synth",
+  "file32": "VST/warpline-arm32.so",
+  "file64": "VST/warpline-arm64.so",
+  "description": "Warpline Pocket by ZTM: Warpline (the Vital spectral-warping wavetable synth engine) with a graphic interface made for the MPC Sample under Melodee: main page, one picture page per module, encoder navigation, K1-K3 always live. In other hosts it is Warpline unchanged.",
+  "author": "CLVRKE, Pocket interface by ZTM",
+  "url": "https://github.com/mtytel/vital",
+  "license": "GPL-3.0-or-later"
+}
