@@ -1,0 +1,124 @@
+# Builds Warpline for the MPC Sample (aarch64 Linux, glibc 2.31) and packages it for Melodee 0.17.0 and later:
+# Warpline-<version>-mpc-sample.zip, to be copied into Melodee/Plugins on the card (see POCKET.md).
+#
+# Started by hand (Actions > MPC Sample (Melodee) > Run workflow), by a push to main that touches the plug-in, or by a
+# v* tag (which also makes a GitHub release with the zip attached).
+# Same compiler, target and flags as inMusic's SDK build (zig c++, glibc 2.31, cortex-a55): see tools/build_mpc_sample.sh.
+# Part of Warpline. GPLv3 (see LICENSE).
+name: MPC Sample (Melodee)
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: "Also draw the screen with the Sample Plugin SDK's preview tool (adds about 10 minutes)"
+        type: boolean
+        default: false
+  push:
+    branches: [ "main" ]
+    paths:
+      - "src/**"
+      - "vital/**"
+      - "third_party/**"
+      - "Content/**"
+      - "plugin.json"
+      - "build-extra.json"
+      - "tools/build_mpc_sample.sh"
+      - ".github/workflows/mpc-sample.yml"
+    tags: [ "v*" ]
+
+permissions:
+  contents: write   # only used to attach the zip to a release on a v* tag
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Complete the repository with Warpline's own files
+        # This repository may hold only the Warpline Pocket files (src/Pocket*.h, the changed Warpline.cpp, this workflow,
+        # tools/). The rest of Warpline (engine, Vital, SDK headers, patches) comes from the original project; files that
+        # exist here always win.
+        run: |
+          if [ ! -f build-extra.json ] || [ ! -d Content ] || [ ! -f src/VitalEngine.cpp ]; then
+            git clone --depth 1 https://github.com/CLVRK3/warpline-mpc.git "$RUNNER_TEMP/warpline-upstream"
+            rm -rf "$RUNNER_TEMP/warpline-upstream/.git" "$RUNNER_TEMP/warpline-upstream/.github"
+            cp -r --update=none "$RUNNER_TEMP/warpline-upstream/." .
+          fi
+          ls
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the cross compiler (zig, the one inMusic's SDK uses)
+        run: |
+          pip install ziglang==0.13.0
+          python3 -m ziglang version
+          sudo apt-get update -qq && sudo apt-get install -y -qq zip file
+
+      - name: Build the 64-bit library for the MPC Sample (and the 32-bit one when it builds)
+        run: ARM32=1 bash tools/build_mpc_sample.sh
+
+      - name: Check the library
+        run: |
+          set -e
+          so="build/mpc/CLVRKE - VST - Warpline/VST/warpline-arm64.so"
+          file "$so" | tee /dev/stderr | grep -q "ARM aarch64"
+          # Only VSTPluginMain may be exported, and the glibc it asks for must be 2.31 or older.
+          python3 - "$so" <<'PY'
+          import re, subprocess, sys
+          out = subprocess.run(["readelf", "--dyn-syms", "-W", sys.argv[1]], capture_output=True, text=True).stdout
+          exported = [l.split()[-1] for l in out.splitlines() if " DEFAULT " in l and " UND " not in l and l.split()[-1] != ""]
+          print("exported:", exported)
+          assert "VSTPluginMain" in exported, "VSTPluginMain is not exported"
+          ver = subprocess.run(["readelf", "-V", "-W", sys.argv[1]], capture_output=True, text=True).stdout
+          worst = max((tuple(map(int, m.split("."))) for m in re.findall(r"GLIBC_(\d+\.\d+)", ver)), default=(0, 0))
+          print("highest GLIBC needed:", worst)
+          assert worst <= (2, 31), "needs a newer glibc than 2.31"
+          PY
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Warpline-mpc-sample
+          path: dist/Warpline-*-mpc-sample.zip
+          retention-days: 60
+
+      - name: Attach to the release (v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Warpline-*-mpc-sample.zip
+
+  preview:
+    # Optional: Warpline built for this computer, its Pocket screen drawn step by step by the Sample Plugin SDK's preview
+    # tool, as PNGs. Shows the white frame, the K1-K3 strip and the menus without an MPC.
+    if: github.event_name == 'workflow_dispatch' && inputs.preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Complete the repository with Warpline's own files
+        # This repository may hold only the Warpline Pocket files (src/Pocket*.h, the changed Warpline.cpp, this workflow,
+        # tools/). The rest of Warpline (engine, Vital, SDK headers, patches) comes from the original project; files that
+        # exist here always win.
+        run: |
+          if [ ! -f build-extra.json ] || [ ! -d Content ] || [ ! -f src/VitalEngine.cpp ]; then
+            git clone --depth 1 https://github.com/CLVRK3/warpline-mpc.git "$RUNNER_TEMP/warpline-upstream"
+            rm -rf "$RUNNER_TEMP/warpline-upstream/.git" "$RUNNER_TEMP/warpline-upstream/.github"
+            cp -r --update=none "$RUNNER_TEMP/warpline-upstream/." .
+          fi
+          ls
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: bash tools/pocket_preview.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Warpline-pocket-preview
+          path: build/pocket-preview/*.png
+          retention-days: 30
